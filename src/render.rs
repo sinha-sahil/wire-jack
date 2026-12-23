@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use temple_dsl::{Template, Value};
 
 use crate::error::{Result, WireJackError};
+use crate::policy::Policy;
 use crate::request::ApiRequest;
 use crate::response::ApiResponse;
 
@@ -46,9 +47,17 @@ pub fn render_response(
 }
 
 pub async fn run(template: &Template, data: impl Into<Value>) -> Result<RunResult> {
+    run_with(template, data, &Policy::trusted()).await
+}
+
+pub async fn run_with(
+    template: &Template,
+    data: impl Into<Value>,
+    policy: &Policy,
+) -> Result<RunResult> {
     let request_data = data.into();
     let request = render_request(template, request_data.clone())?;
-    let response = crate::execute(&request).await?;
+    let response = crate::execute_with(&request, policy).await?;
     let output = render_response(template, request_data, &response)?;
     Ok(RunResult { output, response })
 }

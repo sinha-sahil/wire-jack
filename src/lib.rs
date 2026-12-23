@@ -17,12 +17,14 @@
 
 pub mod error;
 pub mod execute;
+mod policy;
 mod render;
 pub mod request;
 pub mod response;
 
 pub use error::{Result, WireJackError};
-pub use render::{render_request, render_response, run, RunResult};
+pub use policy::{is_non_public, Policy};
+pub use render::{render_request, render_response, run, run_with, RunResult};
 pub use request::{ApiRequest, Auth, Retry};
 pub use response::ApiResponse;
 
@@ -30,4 +32,8 @@ pub use temple_dsl::{Template, Value};
 
 pub async fn execute(req: &ApiRequest) -> Result<ApiResponse> {
     execute::execute(req).await
+}
+
+pub async fn execute_with(req: &ApiRequest, policy: &Policy) -> Result<ApiResponse> {
+    execute::execute_with(req, policy).await
 }

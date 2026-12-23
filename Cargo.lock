@@ -1158,6 +1158,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
+
+[[package]]
 name = "rustix"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1454,13 +1460,14 @@ dependencies = [
 
 [[package]]
 name = "temple-dsl"
-version = "0.3.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a849f58794988abfca6888d82ea164bf1f27cde296e057b84bff16cd2da52796"
+checksum = "0a3fc65e748b31cf2d0788946f081f5376b710ad7cb8b7293048a310ec487384"
 dependencies = [
  "ciborium",
  "indexmap",
  "rust_decimal",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smol_str",
