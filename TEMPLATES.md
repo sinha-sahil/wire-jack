@@ -60,7 +60,7 @@ The request "type" is not a field — it is whatever `Content-Type` says. Set th
 | *absent* (body present) | object | `application/json` |
 | `application/json` | object / array | JSON |
 | `application/x-www-form-urlencoded` | object | `k=v&…` |
-| `multipart/form-data` | object; a field `{ "$file": "/path" }` → file part, else text part | multipart |
+| `multipart/form-data` | object; a field `{ "$file": "/path" }` → file part (refused under `Policy::untrusted()`), else text part | multipart |
 | `application/octet-stream`, `image/*`, … | a **base64 string** | raw bytes (decoded) |
 | `text/*`, `application/xml`, … | a string (sent verbatim) | raw text |
 

@@ -17,11 +17,12 @@ tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",
     "fs",
+    "net",
     "time",
 ] }
 thiserror = "2"
 base64 = "0.22"
-temple-dsl = { version = "0.3", features = ["json"] }
+temple-dsl = { version = "1", features = ["json"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "io-util"] }

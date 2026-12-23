@@ -165,6 +165,27 @@ The full content-type — parameters and all (`application/json; charset=utf-8`)
 
 `retry` drives resilience: up to `max_attempts`, retrying on a transport error or any status in `retry_on_status`, with `"fixed"` or `"exponential"` `backoff` (base `delay_ms`, capped by `max_delay_ms`).
 
+## Running untrusted templates
+
+`execute` and `run` trust the template: it can reach any host, read local files into multipart parts, set a proxy, turn off TLS verification and download any amount. When the template comes from someone else, call `execute_with` / `run_with` with `Policy::untrusted()`:
+
+```rust
+let output = wire_jack::run_with(&template, data, &wire_jack::Policy::untrusted()).await?;
+```
+
+| `Policy::untrusted()` | Effect |
+|---|---|
+| `allow_private_networks: false` | refuses loopback, private, link-local (cloud metadata), CGNAT, multicast and reserved addresses — checked on IP literals (decimal, hex, octal and IPv4-mapped forms included), on every redirect hop, and on every address a hostname resolves to at connect time, so DNS rebinding cannot slip past. `HTTP(S)_PROXY` from the environment is ignored, since a proxy hides the destination: name yours in `egress_proxy` |
+| `egress_proxy: None` | set it to your own proxy's url and every request goes through it. The proxy resolves the names, so it must refuse private addresses itself; a private IP literal, or a name that resolves to one here, is still refused before the proxy sees it |
+| `allow_proxy: false` | refuses a template `proxy` (always refused beside an `egress_proxy`) |
+| `allow_insecure: false` | refuses `insecure: true` |
+| `allow_local_files: false` | refuses `{ "$file": "/path" }` multipart parts |
+| `max_response_bytes: Some(10 MiB)` | refuses larger bodies without buffering them |
+| `max_timeout_ms: Some(30_000)` | caps (or sets) the request timeout |
+| `max_redirects: 5`, `max_attempts: 3`, `max_retry_delay_ms: Some(5_000)` | cap the template's redirect and retry settings |
+
+A refused request fails with `WireJackError::Blocked`, and nothing is sent to the refused address. Fields are public, so a policy can be loosened field by field — `Policy { allow_private_networks: true, ..Policy::untrusted() }` for a local test rig. `Policy::check` runs the same up-front checks without sending anything, and `is_non_public` exposes the address classification.
+
 ## ApiResponse
 
 What the response-phase template receives at `input.response`.

@@ -5,34 +5,45 @@ use base64::Engine;
 use reqwest::header::{CONTENT_TYPE, COOKIE};
 use reqwest::{Client, Method, RequestBuilder};
 
-use crate::error::Result;
+use crate::error::{Result, WireJackError};
+use crate::policy::{blocked, blocked_reason, Policy};
 use crate::request::ApiRequest;
 use crate::response::ApiResponse;
 
 pub async fn execute(req: &ApiRequest) -> Result<ApiResponse> {
-    let client = build_client(req)?;
+    execute_with(req, &Policy::trusted()).await
+}
+
+pub async fn execute_with(req: &ApiRequest, policy: &Policy) -> Result<ApiResponse> {
+    policy.check(req)?;
+    policy.check_proxied_name(req).await?;
+    let client = build_client(req, policy)?;
     let max_attempts = req
         .retry
         .as_ref()
         .map(|r| r.max_attempts.max(1))
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .min(policy.max_attempts.max(1));
 
     let mut attempt = 0;
     loop {
         attempt += 1;
         let start = Instant::now();
-        match build_request(&client, req).await?.send().await {
+        match build_request(&client, req, policy).await?.send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 if attempt < max_attempts && should_retry_status(req, status) {
-                    tokio::time::sleep(backoff_delay(req, attempt)).await;
+                    tokio::time::sleep(retry_delay(req, attempt, policy)).await;
                     continue;
                 }
-                return build_response(resp, start).await;
+                return build_response(resp, start, policy.max_response_bytes).await;
             }
             Err(e) => {
+                if let Some(reason) = blocked_reason(&e) {
+                    return Err(WireJackError::Blocked(reason));
+                }
                 if attempt < max_attempts {
-                    tokio::time::sleep(backoff_delay(req, attempt)).await;
+                    tokio::time::sleep(retry_delay(req, attempt, policy)).await;
                     continue;
                 }
                 return Err(e.into());
@@ -41,27 +52,33 @@ pub async fn execute(req: &ApiRequest) -> Result<ApiResponse> {
     }
 }
 
-fn build_client(req: &ApiRequest) -> Result<Client> {
-    let mut cb = Client::builder();
+fn build_client(req: &ApiRequest, policy: &Policy) -> Result<Client> {
+    let mut cb = Client::builder()
+        .redirect(policy.redirect_policy(req.follow_redirects == Some(true), req.max_redirects));
     if req.insecure == Some(true) {
         cb = cb.danger_accept_invalid_certs(true);
     }
-    if req.follow_redirects == Some(true) {
-        let max = req.max_redirects.unwrap_or(10) as usize;
-        cb = cb.redirect(reqwest::redirect::Policy::limited(max));
-    } else {
-        cb = cb.redirect(reqwest::redirect::Policy::none());
-    }
-    if let Some(ms) = req.timeout_ms {
+    if let Some(ms) = policy.timeout_ms(req.timeout_ms) {
         cb = cb.timeout(Duration::from_millis(ms));
     }
     if let Some(proxy) = &req.proxy {
         cb = cb.proxy(reqwest::Proxy::all(proxy)?);
     }
-    Ok(cb.build()?)
+    Ok(policy.route(cb)?.build()?)
 }
 
-async fn build_request(client: &Client, req: &ApiRequest) -> Result<RequestBuilder> {
+fn retry_delay(req: &ApiRequest, attempt: u32, policy: &Policy) -> Duration {
+    let delay = backoff_delay(req, attempt);
+    policy
+        .max_retry_delay_ms
+        .map_or(delay, |max| delay.min(Duration::from_millis(max)))
+}
+
+async fn build_request(
+    client: &Client,
+    req: &ApiRequest,
+    policy: &Policy,
+) -> Result<RequestBuilder> {
     let method =
         Method::from_bytes(req.method.to_ascii_uppercase().as_bytes()).unwrap_or(Method::GET);
     let mut builder = client.request(method, &req.url);
@@ -124,7 +141,7 @@ async fn build_request(client: &Client, req: &ApiRequest) -> Result<RequestBuild
                 builder = builder.form(&form_pairs(body));
             }
             "multipart/form-data" => {
-                builder = builder.multipart(build_multipart(body).await?);
+                builder = builder.multipart(build_multipart(body, policy.allow_local_files).await?);
             }
             "application/json" => {
                 builder = builder
@@ -152,7 +169,11 @@ async fn build_request(client: &Client, req: &ApiRequest) -> Result<RequestBuild
     Ok(builder)
 }
 
-async fn build_response(resp: reqwest::Response, start: Instant) -> Result<ApiResponse> {
+async fn build_response(
+    resp: reqwest::Response,
+    start: Instant,
+    max_bytes: Option<u64>,
+) -> Result<ApiResponse> {
     let status = resp.status();
     let status_code = status.as_u16();
     let status_text = status.canonical_reason().unwrap_or("").to_string();
@@ -174,7 +195,7 @@ async fn build_response(resp: reqwest::Response, start: Instant) -> Result<ApiRe
         cookies.insert(cookie.name().to_string(), cookie.value().to_string());
     }
 
-    let bytes = resp.bytes().await?;
+    let bytes = read_body(resp, max_bytes).await?;
     let (body_text, body_json) = classify_body(content_type.as_deref(), &bytes);
 
     Ok(ApiResponse {
@@ -189,6 +210,23 @@ async fn build_response(resp: reqwest::Response, start: Instant) -> Result<ApiRe
         body_json,
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+async fn read_body(mut resp: reqwest::Response, max_bytes: Option<u64>) -> Result<Vec<u8>> {
+    let Some(max) = max_bytes else {
+        return Ok(Vec::from(resp.bytes().await?));
+    };
+    if resp.content_length().is_some_and(|n| n > max) {
+        return Err(blocked(format!("response body exceeds {max} bytes")));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if (body.len() + chunk.len()) as u64 > max {
+            return Err(blocked(format!("response body exceeds {max} bytes")));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn classify_body(
@@ -260,7 +298,10 @@ fn form_pairs(body: &serde_json::Value) -> Vec<(String, String)> {
     }
 }
 
-async fn build_multipart(body: &serde_json::Value) -> Result<reqwest::multipart::Form> {
+async fn build_multipart(
+    body: &serde_json::Value,
+    allow_files: bool,
+) -> Result<reqwest::multipart::Form> {
     let mut form = reqwest::multipart::Form::new();
     if let Some(map) = body.as_object() {
         for (key, value) in map {
@@ -269,6 +310,9 @@ async fn build_multipart(body: &serde_json::Value) -> Result<reqwest::multipart:
                 .and_then(|o| o.get("$file"))
                 .and_then(|p| p.as_str())
             {
+                if !allow_files {
+                    return Err(blocked(format!("reading local file {path} is not allowed")));
+                }
                 let bytes = tokio::fs::read(path).await?;
                 let filename = std::path::Path::new(path)
                     .file_name()
